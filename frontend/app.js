@@ -387,6 +387,9 @@
     macdHistSeries.setData(data.macd_hist_series || []);
 
     if (div && div.div_price_p1_time && div.div_price_p2_time) {
+      const normT = (t) => (typeof t === "string" && /^\d+$/.test(t) ? Number(t) : t);
+      const t1 = normT(div.div_price_p1_time);
+      const t2 = normT(div.div_price_p2_time);
       const isBull = div.direction === "bullish";
       const divColor = isBull ? "#10b981" : "#f43f5e";
       priceDivSeries.applyOptions({ color: divColor });
@@ -394,26 +397,26 @@
       macdDivSeries.applyOptions({ color: divColor });
 
       priceDivSeries.setData([
-        { time: div.div_price_p1_time, value: div.div_price_p1_val },
-        { time: div.div_price_p2_time, value: div.div_price_p2_val },
+        { time: t1, value: div.div_price_p1_val },
+        { time: t2, value: div.div_price_p2_val },
       ]);
       candleSeries.setMarkers([
-        { time: div.div_price_p1_time, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P1" },
-        { time: div.div_price_p2_time, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P2" },
+        { time: t1, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P1" },
+        { time: t2, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P2" },
       ]);
       rsiDivSeries.setData(
         div.indicators.includes("RSI")
           ? [
-              { time: div.div_price_p1_time, value: div.div_rsi_p1_val },
-              { time: div.div_price_p2_time, value: div.div_rsi_p2_val },
+              { time: t1, value: div.div_rsi_p1_val },
+              { time: t2, value: div.div_rsi_p2_val },
             ]
           : []
       );
       macdDivSeries.setData(
         div.indicators.includes("MACD")
           ? [
-              { time: div.div_price_p1_time, value: div.div_macd_p1_val },
-              { time: div.div_price_p2_time, value: div.div_macd_p2_val },
+              { time: t1, value: div.div_macd_p1_val },
+              { time: t2, value: div.div_macd_p2_val },
             ]
           : []
       );
