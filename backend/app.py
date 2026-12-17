@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from backend.events import get_ticker_events
 from backend.planner import calculate_trade_plan
-from backend.scanner import get_market_regime, get_scan_status, get_ticker_chart_data, start_scan_background
+from backend.scanner import _extract_ticker_df, get_market_regime, get_scan_status, get_ticker_chart_data, start_scan_background
 from backend.storage import (
     add_custom_ticker,
     create_position,
@@ -25,11 +27,14 @@ from backend.storage import (
     list_custom_tickers,
     list_positions,
     query_alerts,
+    seed_alerts_if_empty,
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+PUBLIC_DEMO = os.getenv("PUBLIC_DEMO", "0").strip().lower() in ("1", "true", "yes")
+SCAN_COOLDOWN_SEC = int(os.getenv("SCAN_COOLDOWN_SEC", "300"))
 
-app = FastAPI(title="TradeRadar", version="1.0.0")
+app = FastAPI(title="TradeRadar", version="1.3.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -41,6 +46,7 @@ app.add_middleware(
 @app.on_event("startup")
 def _startup() -> None:
     init_db()
+    seed_alerts_if_empty()
 
 
 class ScanRequest(BaseModel):
@@ -99,6 +105,49 @@ class CustomTickerRequest(BaseModel):
     ticker: str
 
 
+class PricesRequest(BaseModel):
+    tickers: list[str] = Field(default_factory=list, max_length=25)
+
+
+def _require_local_mode() -> None:
+    if PUBLIC_DEMO:
+        raise HTTPException(
+            status_code=403,
+            detail="Modo demo público: no se escriben datos en el servidor.",
+        )
+
+
+def _fetch_latest_prices(tickers: list[str]) -> dict[str, float]:
+    clean = sorted({t.strip().upper() for t in tickers if t and t.strip()})[:25]
+    if not clean:
+        return {}
+    latest_prices: dict[str, float] = {}
+    try:
+        import pandas as pd
+
+        raw = yf.download(
+            clean if len(clean) > 1 else clean[0],
+            period="5d",
+            interval="1d",
+            progress=False,
+            auto_adjust=True,
+        )
+        if raw is not None and not raw.empty:
+            is_single = len(clean) == 1 and not isinstance(raw.columns, pd.MultiIndex)
+            for sym in clean:
+                df = _extract_ticker_df(raw, sym, single=is_single)
+                if not df.empty:
+                    latest_prices[sym] = round(float(df["Close"].iloc[-1]), 2)
+    except Exception:
+        pass
+    return latest_prices
+
+
+@app.get("/api/config")
+def api_config() -> dict[str, Any]:
+    return {"public_demo": PUBLIC_DEMO, "scan_cooldown_sec": SCAN_COOLDOWN_SEC}
+
+
 @app.get("/api/alerts")
 def api_alerts(
     timeframe: str = Query(default="ALL"),
@@ -126,6 +175,19 @@ def api_alerts(
 
 @app.post("/api/scan")
 def api_start_scan(req: ScanRequest) -> dict[str, Any]:
+    status = get_scan_status()
+    if PUBLIC_DEMO and not status.get("running") and status.get("finished_at"):
+        try:
+            finished_dt = datetime.fromisoformat(status["finished_at"])
+            elapsed = (datetime.now(timezone.utc) - finished_dt).total_seconds()
+            if elapsed < SCAN_COOLDOWN_SEC:
+                return {
+                    "started": False,
+                    "cooldown_remaining_sec": int(SCAN_COOLDOWN_SEC - elapsed),
+                    "status": status,
+                }
+        except Exception:
+            pass
     started = start_scan_background(mode=req.mode)
     return {"started": started, "status": get_scan_status()}
 
@@ -142,6 +204,7 @@ def api_get_watchlist() -> dict[str, Any]:
 
 @app.post("/api/watchlist")
 def api_add_watchlist(req: CustomTickerRequest) -> dict[str, Any]:
+    _require_local_mode()
     return {"custom_tickers": add_custom_ticker(req.ticker)}
 
 
@@ -176,28 +239,18 @@ def api_trade_plan(req: PlanRequest) -> dict[str, Any]:
     )
 
 
+@app.post("/api/prices")
+def api_prices(req: PricesRequest) -> dict[str, Any]:
+    return {"prices": _fetch_latest_prices(req.tickers)}
+
+
 @app.get("/api/positions")
 def api_list_positions() -> dict[str, Any]:
+    if PUBLIC_DEMO:
+        return {"positions": []}
     rows = list_positions()
     if rows:
-        tickers = sorted({r["ticker"] for r in rows})
-        latest_prices: dict[str, float] = {}
-        try:
-            raw = yf.download(tickers if len(tickers) > 1 else tickers[0], period="5d", interval="1d", progress=False, auto_adjust=True)
-            if not raw.empty:
-                if len(tickers) == 1:
-                    latest_prices[tickers[0]] = round(float(raw["Close"].dropna().iloc[-1]), 2)
-                else:
-                    for sym in tickers:
-                        try:
-                            series = raw[sym]["Close"].dropna() if sym in raw.columns.get_level_values(0) else raw.xs(sym, axis=1, level=1)["Close"].dropna()
-                            if not series.empty:
-                                latest_prices[sym] = round(float(series.iloc[-1]), 2)
-                        except Exception:
-                            continue
-        except Exception:
-            pass
-
+        latest_prices = _fetch_latest_prices([r["ticker"] for r in rows])
         for r in rows:
             cur = latest_prices.get(r["ticker"], r["entry_price"])
             r["current_price"] = cur
@@ -213,11 +266,13 @@ def api_list_positions() -> dict[str, Any]:
 
 @app.post("/api/positions")
 def api_create_position(req: PositionRequest) -> dict[str, Any]:
+    _require_local_mode()
     return {"position": create_position(req.model_dump())}
 
 
 @app.delete("/api/positions/{pos_id}")
 def api_delete_position(pos_id: int) -> dict[str, Any]:
+    _require_local_mode()
     deleted = delete_position(pos_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Posición no encontrada.")
@@ -226,6 +281,7 @@ def api_delete_position(pos_id: int) -> dict[str, Any]:
 
 @app.post("/api/obsidian/export")
 def api_export_obsidian(req: ExportObsidianRequest) -> dict[str, Any]:
+    _require_local_mode()
     path = export_setup_to_obsidian(req.model_dump())
     return {"exported_path": path}
 

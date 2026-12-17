@@ -20,8 +20,10 @@
     selectedOption: null,
     latestPlan: null,
     lastMeta: {},
+    publicDemo: false,
     scanPollTimer: null,
   };
+  const LOCAL_POS_KEY = "traderadar_demo_positions_v1";
 
   // TradingView Lightweight Charts instances
   let mainChart, rsiChart, macdChart;
@@ -707,6 +709,15 @@
       };
     }
 
+    if (state.publicDemo) {
+      const list = readLocalPositions();
+      list.unshift({ ...payload, id: Date.now(), status: "open", created_at: new Date().toISOString() });
+      writeLocalPositions(list);
+      showToast(`Posición en ${p.ticker} guardada solo en tu navegador (modo demo).`);
+      loadPositions();
+      return;
+    }
+
     const res = await fetch("/api/positions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -759,10 +770,74 @@
     }
   }
 
+  function readLocalPositions() {
+    try {
+      const raw = localStorage.getItem(LOCAL_POS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function writeLocalPositions(items) {
+    try {
+      localStorage.setItem(LOCAL_POS_KEY, JSON.stringify(items));
+    } catch (_) {}
+  }
+
+  async function loadConfig() {
+    try {
+      const res = await fetch("/api/config");
+      if (!res.ok) return;
+      const cfg = await res.json();
+      state.publicDemo = Boolean(cfg.public_demo);
+      if (state.publicDemo) {
+        $("btn-export-obsidian")?.classList.add("hidden");
+        $("btn-add-watchlist")?.classList.add("hidden");
+        $("demo-disclaimer")?.classList.remove("hidden");
+      }
+    } catch (_) {}
+  }
+
   async function loadPositions() {
-    const res = await fetch("/api/positions");
-    const data = await res.json();
-    const rows = data.positions || [];
+    let rows = [];
+    if (state.publicDemo) {
+      rows = readLocalPositions();
+      if (rows.length > 0) {
+        const tickers = [...new Set(rows.map((r) => r.ticker))];
+        let prices = {};
+        try {
+          const prRes = await fetch("/api/prices", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tickers }),
+          });
+          if (prRes.ok) {
+            const prData = await prRes.json();
+            prices = prData.prices || {};
+          }
+        } catch (_) {}
+
+        rows = rows.map((r) => {
+          const cur = prices[r.ticker] !== undefined ? prices[r.ticker] : r.entry_price;
+          if (r.mode !== "options") {
+            const diff = r.direction === "bullish" ? (cur - r.entry_price) : (r.entry_price - cur);
+            return {
+              ...r,
+              current_price: cur,
+              unrealized_pnl: round2(diff * r.quantity),
+              unrealized_pct: r.entry_price ? round2((diff / r.entry_price) * 100 * (r.leverage || 1)) : 0,
+            };
+          }
+          return { ...r, current_price: cur, unrealized_pnl: null, unrealized_pct: null };
+        });
+      }
+    } else {
+      const res = await fetch("/api/positions");
+      const data = await res.json();
+      rows = data.positions || [];
+    }
     $("positions-count").textContent = `(${rows.length})`;
 
     const list = $("positions-list");
@@ -806,6 +881,12 @@
 
     list.querySelectorAll("[data-del-pos]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        if (state.publicDemo) {
+          const delId = Number(btn.dataset.delPos);
+          writeLocalPositions(readLocalPositions().filter((item) => item.id !== delId));
+          loadPositions();
+          return;
+        }
         await fetch(`/api/positions/${btn.dataset.delPos}`, { method: "DELETE" });
         loadPositions();
       });
@@ -817,11 +898,18 @@
   async function triggerScan(mode) {
     $("btn-scan-fast").disabled = true;
     $("btn-scan-full").disabled = true;
-    await fetch("/api/scan", {
+    const res = await fetch("/api/scan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode }),
     });
+    const out = await res.json();
+    if (!out.started && out.cooldown_remaining_sec) {
+      $("btn-scan-fast").disabled = false;
+      $("btn-scan-full").disabled = false;
+      showToast(`Escaneo reciente activo; espera ${out.cooldown_remaining_sec}s antes de volver a escanear.`);
+      return;
+    }
     startScanPolling();
   }
 
@@ -984,9 +1072,10 @@
     $("btn-export-obsidian").addEventListener("click", exportObsidian);
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  document.addEventListener("DOMContentLoaded", async () => {
     initCharts();
     bindEvents();
+    await loadConfig();
     loadAlerts();
     loadPositions();
   });

@@ -756,6 +756,14 @@ button { font-family: inherit; }
   word-break: break-word;
 }
 
+.demo-disclaimer {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-align: center;
+  padding-top: 2px;
+  line-height: 1.35;
+}
+
 /* EVENTS & NEWS */
 .earnings-card {
   background: var(--bg-canvas);

@@ -11,6 +11,7 @@ from typing import Any, Iterator
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = PROJECT_ROOT / "data" / "traderadar.db"
+SEED_ALERTS_PATH = PROJECT_ROOT / "data" / "seed_alerts.json"
 OBSIDIAN_SETUPS_DIR = Path(r"D:\Vault\01-Projects\Trading\Setups")
 
 
@@ -142,6 +143,24 @@ def replace_alerts(alerts: list[dict[str, Any]], meta: dict[str, Any]) -> None:
             """,
             meta_row,
         )
+
+
+def seed_alerts_if_empty() -> int:
+    """Populate alerts from data/seed_alerts.json when starting on a fresh empty database."""
+    with get_conn() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+    if count > 0 or not SEED_ALERTS_PATH.exists():
+        return 0
+    try:
+        payload = json.loads(SEED_ALERTS_PATH.read_text(encoding="utf-8"))
+        alerts = payload.get("alerts") or []
+        meta = payload.get("meta") or {}
+        if alerts:
+            replace_alerts(alerts, meta)
+            return len(alerts)
+    except Exception:
+        pass
+    return 0
 
 
 def query_alerts(

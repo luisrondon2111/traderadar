@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 *.pyo
 data/*.db
-data/*.json
+data/forward_test_*.json
+!data/seed_alerts.json
 .DS_Store
 Thumbs.db
