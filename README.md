@@ -1,13 +1,3 @@
----
-title: TradeRadar
-emoji: 📈
-colorFrom: green
-colorTo: gray
-sdk: docker
-app_port: 7860
-pinned: false
----
-
 # TradeRadar — US Equities Divergence Screener & Risk Planner
 
 ![TradeRadar UI](docs/screenshot.png)
@@ -40,13 +30,13 @@ pinned: false
 ## Run Locally (Windows PowerShell)
 
 ```powershell
-Set-Location "D:\projects\trading"
+cd traderadar
 & ".\.venv\Scripts\python.exe" -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 ```
 
 Open **`http://127.0.0.1:8000`**.
 
-## Run with Docker / Deploy to Hugging Face Spaces
+## Run with Docker / Deploy to Render
 
 ```bash
 docker build -t traderadar .
