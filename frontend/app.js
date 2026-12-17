@@ -11,6 +11,7 @@
     activeTicker: null,
     chartTf: "1D",
     chartData: null,
+    activeDiv: null,
     showSma: true,
     showLevels: true,
     planDir: "bullish",
@@ -349,6 +350,40 @@
     }
   }
 
+  function normChartTime(t) {
+    return typeof t === "string" && /^\d+$/.test(t) ? Number(t) : t;
+  }
+
+  function focusChartOnSetup(data, div) {
+    if (!data || !data.candles || data.candles.length === 0) return;
+    // Always re-enable autoScale so prior manual Y-axis zoom never hides new tickers
+    try {
+      mainChart.priceScale("right").applyOptions({ autoScale: true });
+      mainChart.priceScale("vol").applyOptions({ autoScale: true });
+      rsiChart.priceScale("right").applyOptions({ autoScale: true });
+      macdChart.priceScale("right").applyOptions({ autoScale: true });
+    } catch (_) {}
+
+    const total = data.candles.length;
+    let p1Idx = -1;
+    if (div && div.div_price_p1_time) {
+      const targetT = normChartTime(div.div_price_p1_time);
+      p1Idx = data.candles.findIndex((c) => c.time === targetT);
+    }
+    const from = p1Idx >= 0
+      ? Math.max(0, Math.min(total - 55, p1Idx - 12))
+      : Math.max(0, total - 75);
+    const to = total + 5;
+
+    requestAnimationFrame(() => {
+      syncingRange = true;
+      [mainChart, rsiChart, macdChart].forEach((ch) => {
+        try { ch.timeScale().setVisibleLogicalRange({ from, to }); } catch (_) {}
+      });
+      syncingRange = false;
+    });
+  }
+
   function renderChartData(data, preferredAlert = null) {
     $("active-ticker").textContent = data.ticker;
     $("active-price").textContent = fmtMoney(data.price);
@@ -359,10 +394,31 @@
     $("rsi-readout").textContent = `· ${data.rsi.toFixed(1)}`;
     $("macd-readout").textContent = `· Hist ${data.macd_hist.toFixed(3)}`;
 
+    // Resolve setup + guaranteed fallback Entry/Stop/TP1/TP2 on 100% of tickers
     const div =
       preferredAlert ||
       (data.divergences && data.divergences.length > 0 ? data.divergences[0] : null) ||
       data.primary_setup;
+    state.activeDiv = div;
+
+    const fb = data.primary_setup || {};
+    const px = Number(data.price) || 1;
+    const atr = Math.max(Number(data.atr) || px * 0.02, 0.01);
+    const dir = (div && div.direction) || fb.direction || "bullish";
+    const validNum = (v) => v !== null && v !== undefined && Number(v) > 0 && !Number.isNaN(Number(v));
+
+    const entryVal = validNum(div?.entry) ? Number(div.entry) : (validNum(fb.entry) ? Number(fb.entry) : px);
+    const stopVal = validNum(div?.stop) ? Number(div.stop) : (validNum(fb.stop) ? Number(fb.stop) : Math.max(0.01, dir === "bullish" ? entryVal - 1.5 * atr : entryVal + 1.5 * atr));
+    const riskUnit = Math.max(Math.abs(entryVal - stopVal), 0.01);
+    const tp1Val = validNum(div?.tp1) ? Number(div.tp1) : (validNum(fb.tp1) ? Number(fb.tp1) : Math.max(0.01, dir === "bullish" ? entryVal + 2.0 * riskUnit : entryVal - 2.0 * riskUnit));
+    const tp2Val = validNum(div?.tp2) ? Number(div.tp2) : (validNum(fb.tp2) ? Number(fb.tp2) : Math.max(0.01, dir === "bullish" ? entryVal + 3.0 * riskUnit : entryVal - 3.0 * riskUnit));
+
+    state.planDir = dir;
+    updatePlanDirButtons();
+    $("in-entry").value = entryVal.toFixed(2);
+    $("in-stop").value = stopVal.toFixed(2);
+    $("in-tp1").value = tp1Val.toFixed(2);
+    $("in-tp2").value = tp2Val.toFixed(2);
 
     const badges = [];
     if (div && div.context) {
@@ -386,63 +442,62 @@
     macdSignalSeries.setData(data.macd_signal_series || []);
     macdHistSeries.setData(data.macd_hist_series || []);
 
-    if (div && div.div_price_p1_time && div.div_price_p2_time) {
-      const normT = (t) => (typeof t === "string" && /^\d+$/.test(t) ? Number(t) : t);
-      const t1 = normT(div.div_price_p1_time);
-      const t2 = normT(div.div_price_p2_time);
-      const isBull = div.direction === "bullish";
-      const divColor = isBull ? "#10b981" : "#f43f5e";
-      priceDivSeries.applyOptions({ color: divColor });
-      rsiDivSeries.applyOptions({ color: divColor });
-      macdDivSeries.applyOptions({ color: divColor });
+    // Always draw Entry/Stop/TP lines isolated from divergence overlay rendering
+    drawTradeLines();
 
-      priceDivSeries.setData([
-        { time: t1, value: div.div_price_p1_val },
-        { time: t2, value: div.div_price_p2_val },
-      ]);
-      candleSeries.setMarkers([
-        { time: t1, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P1" },
-        { time: t2, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P2" },
-      ]);
-      rsiDivSeries.setData(
-        div.indicators.includes("RSI")
-          ? [
-              { time: t1, value: div.div_rsi_p1_val },
-              { time: t2, value: div.div_rsi_p2_val },
-            ]
-          : []
-      );
-      macdDivSeries.setData(
-        div.indicators.includes("MACD")
-          ? [
-              { time: t1, value: div.div_macd_p1_val },
-              { time: t2, value: div.div_macd_p2_val },
-            ]
-          : []
-      );
-      $("divergence-strip").innerHTML = `
-        <span><strong class="${isBull ? "txt-bull" : "txt-bear"}">${isBull ? "SETUP ALCISTA" : "SETUP BAJISTA"}</strong> · ${div.summary}</span>
-        <span class="pill pill-ind">${div.indicators} · Score ${div.score}</span>
-      `;
-    } else {
+    try {
+      if (div && div.div_price_p1_time && div.div_price_p2_time) {
+        const t1 = normChartTime(div.div_price_p1_time);
+        const t2 = normChartTime(div.div_price_p2_time);
+        const isBull = div.direction === "bullish";
+        const divColor = isBull ? "#10b981" : "#f43f5e";
+        priceDivSeries.applyOptions({ color: divColor });
+        rsiDivSeries.applyOptions({ color: divColor });
+        macdDivSeries.applyOptions({ color: divColor });
+
+        priceDivSeries.setData([
+          { time: t1, value: div.div_price_p1_val },
+          { time: t2, value: div.div_price_p2_val },
+        ]);
+        candleSeries.setMarkers([
+          { time: t1, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P1" },
+          { time: t2, position: isBull ? "belowBar" : "aboveBar", color: divColor, shape: isBull ? "arrowUp" : "arrowDown", text: "P2" },
+        ]);
+        rsiDivSeries.setData(
+          div.indicators && div.indicators.includes("RSI")
+            ? [
+                { time: t1, value: div.div_rsi_p1_val },
+                { time: t2, value: div.div_rsi_p2_val },
+              ]
+            : []
+        );
+        macdDivSeries.setData(
+          div.indicators && div.indicators.includes("MACD")
+            ? [
+                { time: t1, value: div.div_macd_p1_val },
+                { time: t2, value: div.div_macd_p2_val },
+              ]
+            : []
+        );
+        $("divergence-strip").innerHTML = `
+          <span><strong class="${isBull ? "txt-bull" : "txt-bear"}">${isBull ? "SETUP ALCISTA" : "SETUP BAJISTA"}</strong> · ${div.summary}</span>
+          <span class="pill pill-ind">${div.indicators} · Score ${div.score}</span>
+        `;
+      } else {
+        priceDivSeries.setData([]);
+        rsiDivSeries.setData([]);
+        macdDivSeries.setData([]);
+        candleSeries.setMarkers([]);
+        $("divergence-strip").textContent = div ? div.summary : `Inspección manual de ${data.ticker} (${data.timeframe}).`;
+      }
+    } catch (overlayErr) {
       priceDivSeries.setData([]);
       rsiDivSeries.setData([]);
       macdDivSeries.setData([]);
       candleSeries.setMarkers([]);
-      $("divergence-strip").textContent = div ? div.summary : `Inspección manual de ${data.ticker} (${data.timeframe}).`;
     }
 
-    // Load planner defaults from setup
-    const setup = div || data.primary_setup;
-    state.planDir = setup.direction || "bullish";
-    updatePlanDirButtons();
-    $("in-entry").value = Number(setup.entry).toFixed(2);
-    $("in-stop").value = Number(setup.stop).toFixed(2);
-    $("in-tp1").value = Number(setup.tp1).toFixed(2);
-    $("in-tp2").value = Number(setup.tp2).toFixed(2);
-
-    drawTradeLines();
-    mainChart.timeScale().fitContent();
+    focusChartOnSetup(data, div);
   }
 
   function renderEvents(ev) {
@@ -862,6 +917,10 @@
       state.showLevels = !state.showLevels;
       $("toggle-levels").classList.toggle("active", state.showLevels);
       drawTradeLines();
+    });
+
+    $("btn-center-chart").addEventListener("click", () => {
+      focusChartOnSetup(state.chartData, state.activeDiv);
     });
 
     $("btn-add-watchlist").addEventListener("click", async () => {

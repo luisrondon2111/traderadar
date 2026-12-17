@@ -247,17 +247,14 @@ def _score_and_levels(
             tp1 = last_close + 2.0 * risk
             tp2 = last_close + 3.0 * risk
     else:
-        # v1.0 bearish baseline preserved verbatim
+        # v1.2: RSI is mandatory for bearish too; MACD serves as bonus confirmation
         if has_rsi and has_macd:
             indicators = "RSI+MACD"
-            score = 70
-        elif has_rsi:
-            indicators = "RSI"
-            score = 48
+            score = 74
         else:
-            indicators = "MACD"
-            score = 45
-        if float(df["rsi"].iloc[p1]) > 68.0 or float(df["rsi"].iloc[p2]) > 64.0:
+            indicators = "RSI"
+            score = 52
+        if r1 > 68.0 or r2 > 64.0:
             score += 12
         pivot_price_1 = float(df["High"].iloc[p1])
         pivot_price_2 = float(df["High"].iloc[p2])
@@ -357,10 +354,13 @@ def detect_divergences(df: pd.DataFrame, timeframe: str) -> list[dict[str, Any]]
             if idx2 - idx1 > 1 and np.min(closes[idx1 + 1 : idx2]) < min_anchor:
                 continue
 
-            rsi1 = float(np.min(rsis[max(0, idx1 - 1) : min(n, idx1 + 2)]))
+            rsi1 = float(rsis[idx1])
             rsi2 = float(rsis[idx2])
             has_rsi = (rsi1 <= 36.0) and (rsi2 >= rsi1 + 2.5) and (rsi2 <= 54.0)
             if not has_rsi:
+                continue
+            # Anti-forced guard: reject if intermediate RSI plunged well below p1
+            if idx2 - idx1 > 1 and np.min(rsis[idx1 + 1 : idx2]) < rsi1 - 4.0:
                 continue
 
             has_macd = (
@@ -376,13 +376,13 @@ def detect_divergences(df: pd.DataFrame, timeframe: str) -> list[dict[str, Any]]
     if best_bull:
         results.append(best_bull)
 
-    # --- Bearish divergence (Higher High in price, Lower High in RSI / MACD) ---
+    # --- Bearish divergence v1.2 (RSI mandatory + anti-forced guard, MACD bonus) ---
     high_pivots = _find_swing_pivots(highs, "high", order=5)
     best_bear: dict[str, Any] | None = None
     for idx2 in reversed(high_pivots):
         if idx2 < n - 9:
             break
-        if (highs[idx2] - last_close) > 2.6 * last_atr:
+        if last_close > highs[idx2] * 1.01 or (highs[idx2] - last_close) > 2.6 * last_atr:
             continue
         for idx1 in reversed(high_pivots):
             if idx1 >= idx2:
@@ -398,16 +398,24 @@ def detect_divergences(df: pd.DataFrame, timeframe: str) -> list[dict[str, Any]]
             if idx2 - idx1 > 1 and np.max(closes[idx1 + 1 : idx2]) > max_anchor:
                 continue
 
-            has_rsi = (rsis[idx2] <= rsis[idx1] - 3.0) and (rsis[idx1] >= 62.0) and (rsis[idx2] >= 48.0)
+            rsi1 = float(rsis[idx1])
+            rsi2 = float(rsis[idx2])
+            has_rsi = (rsi1 >= 62.0) and (rsi2 <= rsi1 - 3.0) and (rsi2 >= 46.0)
+            if not has_rsi:
+                continue
+            if idx2 - idx1 > 1 and np.max(rsis[idx1 + 1 : idx2]) > rsi1 + 4.0:
+                continue
+
             has_macd = (
                 (macds[idx1] > 0.0)
                 and (macd_lines[idx1] > 0.0)
                 and (macds[idx2] < macds[idx1] * 0.85)
             )
-            if has_rsi or has_macd:
-                candidate = _score_and_levels(df, timeframe, "bearish", idx1, idx2, has_rsi, has_macd)
-                if best_bear is None or candidate["score"] > best_bear["score"]:
-                    best_bear = candidate
+            candidate = _score_and_levels(
+                df, timeframe, "bearish", idx1, idx2, has_rsi, has_macd, rsi_p1_val=rsi1, rsi_p2_val=rsi2
+            )
+            if best_bear is None or candidate["score"] > best_bear["score"]:
+                best_bear = candidate
     if best_bear:
         results.append(best_bear)
 
