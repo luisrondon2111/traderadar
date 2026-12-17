@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ from typing import Any, Iterator
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = PROJECT_ROOT / "data" / "traderadar.db"
 SEED_ALERTS_PATH = PROJECT_ROOT / "data" / "seed_alerts.json"
-OBSIDIAN_SETUPS_DIR = Path(r"D:\Vault\01-Projects\Trading\Setups")
+OBSIDIAN_SETUPS_DIR = Path(os.getenv("OBSIDIAN_SETUPS_DIR", r"D:\Vault\01-Projects\Trading\Setups"))
 
 
 def init_db() -> None:

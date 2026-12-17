@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yfinance as yf
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -34,13 +35,42 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 PUBLIC_DEMO = os.getenv("PUBLIC_DEMO", "0").strip().lower() in ("1", "true", "yes")
 SCAN_COOLDOWN_SEC = int(os.getenv("SCAN_COOLDOWN_SEC", "300"))
 
-app = FastAPI(title="TradeRadar", version="1.3.0")
+_TICKER_RE = re.compile(r"^[A-Za-z0-9.\-^]{1,12}$")
+
+
+def _validate_ticker(symbol: str) -> str:
+    clean = (symbol or "").strip().upper()
+    if not _TICKER_RE.fullmatch(clean):
+        raise HTTPException(status_code=400, detail="Ticker inválido.")
+    return clean
+
+
+app = FastAPI(
+    title="TradeRadar",
+    version="1.3.1",
+    docs_url=None if PUBLIC_DEMO else "/docs",
+    redoc_url=None if PUBLIC_DEMO else "/redoc",
+    openapi_url=None if PUBLIC_DEMO else "/openapi.json",
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"] if PUBLIC_DEMO else ["*"],
+    allow_headers=["Content-Type"] if PUBLIC_DEMO else ["*"],
+    allow_credentials=False,
 )
+
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "frame-ancestors 'self' https://huggingface.co https://*.hf.space",
+    )
+    return response
 
 
 @app.on_event("startup")
@@ -118,7 +148,13 @@ def _require_local_mode() -> None:
 
 
 def _fetch_latest_prices(tickers: list[str]) -> dict[str, float]:
-    clean = sorted({t.strip().upper() for t in tickers if t and t.strip()})[:25]
+    clean = sorted(
+        {
+            t.strip().upper()
+            for t in tickers
+            if t and _TICKER_RE.fullmatch(t.strip().upper())
+        }
+    )[:25]
     if not clean:
         return {}
     latest_prices: dict[str, float] = {}
@@ -199,6 +235,8 @@ def api_scan_status() -> dict[str, Any]:
 
 @app.get("/api/watchlist")
 def api_get_watchlist() -> dict[str, Any]:
+    if PUBLIC_DEMO:
+        return {"custom_tickers": []}
     return {"custom_tickers": list_custom_tickers()}
 
 
@@ -210,23 +248,31 @@ def api_add_watchlist(req: CustomTickerRequest) -> dict[str, Any]:
 
 @app.get("/api/ticker/{symbol}")
 def api_ticker_chart(symbol: str, timeframe: str = Query(default="1D")) -> dict[str, Any]:
+    sym = _validate_ticker(symbol)
     try:
-        return get_ticker_chart_data(symbol, timeframe=timeframe)
+        return get_ticker_chart_data(sym, timeframe=timeframe)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Error obteniendo datos de {symbol}: {exc}") from exc
+        detail = (
+            "No se pudieron obtener datos de mercado en este momento."
+            if PUBLIC_DEMO
+            else f"Error obteniendo datos de {sym}: {exc}"
+        )
+        raise HTTPException(status_code=500, detail=detail) from exc
 
 
 @app.get("/api/ticker/{symbol}/events")
 def api_ticker_events(symbol: str) -> dict[str, Any]:
-    return get_ticker_events(symbol)
+    sym = _validate_ticker(symbol)
+    return get_ticker_events(sym)
 
 
 @app.post("/api/plan")
 def api_trade_plan(req: PlanRequest) -> dict[str, Any]:
+    sym = _validate_ticker(req.ticker)
     return calculate_trade_plan(
-        ticker=req.ticker,
+        ticker=sym,
         direction=req.direction,
         capital=req.capital,
         risk_pct=req.risk_pct,
