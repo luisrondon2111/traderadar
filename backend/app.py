@@ -1,0 +1,241 @@
+"""FastAPI server and API routes for TradeRadar."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yfinance as yf
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from backend.events import get_ticker_events
+from backend.planner import calculate_trade_plan
+from backend.scanner import get_scan_status, get_ticker_chart_data, start_scan_background
+from backend.storage import (
+    add_custom_ticker,
+    create_position,
+    delete_position,
+    export_setup_to_obsidian,
+    init_db,
+    list_custom_tickers,
+    list_positions,
+    query_alerts,
+)
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+app = FastAPI(title="TradeRadar", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    init_db()
+
+
+class ScanRequest(BaseModel):
+    mode: str = Field(default="full", pattern="^(fast|full)$")
+
+
+class PlanRequest(BaseModel):
+    ticker: str
+    direction: str = Field(default="bullish", pattern="^(bullish|bearish)$")
+    capital: float = 5000.0
+    risk_pct: float = 1.0
+    entry: float
+    stop: float
+    tp1: float
+    tp2: float
+    leverage: int = Field(default=2, ge=2, le=4)
+    include_options: bool = True
+
+
+class PositionRequest(BaseModel):
+    ticker: str
+    direction: str = Field(pattern="^(bullish|bearish)$")
+    mode: str = Field(default="spot", pattern="^(spot|margin|options)$")
+    leverage: int = 1
+    option_contract: str | None = ""
+    entry_price: float
+    stop_loss: float
+    tp1: float
+    tp2: float
+    quantity: float
+    capital_used: float
+    risk_usd: float
+    notes: str = ""
+
+
+class ExportObsidianRequest(BaseModel):
+    ticker: str
+    direction: str
+    timeframe: str = "1D"
+    indicators: str = "RSI/MACD"
+    score: int = 0
+    mode: str = "spot"
+    leverage: int = 1
+    option_contract: str | None = ""
+    entry_price: float
+    stop_loss: float
+    tp1: float
+    tp2: float
+    quantity: float
+    capital_used: float
+    risk_usd: float
+    notes: str = ""
+
+
+class CustomTickerRequest(BaseModel):
+    ticker: str
+
+
+@app.get("/api/alerts")
+def api_alerts(
+    timeframe: str = Query(default="ALL"),
+    direction: str = Query(default="ALL"),
+    confluence_only: bool = Query(default=False),
+    min_score: int = Query(default=0),
+    search: str = Query(default=""),
+) -> dict[str, Any]:
+    alerts, meta = query_alerts(
+        timeframe=timeframe,
+        direction=direction,
+        confluence_only=confluence_only,
+        min_score=min_score,
+        search=search,
+    )
+    return {"alerts": alerts, "meta": meta, "scan_status": get_scan_status()}
+
+
+@app.post("/api/scan")
+def api_start_scan(req: ScanRequest) -> dict[str, Any]:
+    started = start_scan_background(mode=req.mode)
+    return {"started": started, "status": get_scan_status()}
+
+
+@app.get("/api/scan/status")
+def api_scan_status() -> dict[str, Any]:
+    return get_scan_status()
+
+
+@app.get("/api/watchlist")
+def api_get_watchlist() -> dict[str, Any]:
+    return {"custom_tickers": list_custom_tickers()}
+
+
+@app.post("/api/watchlist")
+def api_add_watchlist(req: CustomTickerRequest) -> dict[str, Any]:
+    return {"custom_tickers": add_custom_ticker(req.ticker)}
+
+
+@app.get("/api/ticker/{symbol}")
+def api_ticker_chart(symbol: str, timeframe: str = Query(default="1D")) -> dict[str, Any]:
+    try:
+        return get_ticker_chart_data(symbol, timeframe=timeframe)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error obteniendo datos de {symbol}: {exc}") from exc
+
+
+@app.get("/api/ticker/{symbol}/events")
+def api_ticker_events(symbol: str) -> dict[str, Any]:
+    return get_ticker_events(symbol)
+
+
+@app.post("/api/plan")
+def api_trade_plan(req: PlanRequest) -> dict[str, Any]:
+    return calculate_trade_plan(
+        ticker=req.ticker,
+        direction=req.direction,
+        capital=req.capital,
+        risk_pct=req.risk_pct,
+        entry=req.entry,
+        stop=req.stop,
+        tp1=req.tp1,
+        tp2=req.tp2,
+        leverage=req.leverage,
+        include_options=req.include_options,
+    )
+
+
+@app.get("/api/positions")
+def api_list_positions() -> dict[str, Any]:
+    rows = list_positions()
+    if rows:
+        tickers = sorted({r["ticker"] for r in rows})
+        latest_prices: dict[str, float] = {}
+        try:
+            raw = yf.download(tickers if len(tickers) > 1 else tickers[0], period="5d", interval="1d", progress=False, auto_adjust=True)
+            if not raw.empty:
+                if len(tickers) == 1:
+                    latest_prices[tickers[0]] = round(float(raw["Close"].dropna().iloc[-1]), 2)
+                else:
+                    for sym in tickers:
+                        try:
+                            series = raw[sym]["Close"].dropna() if sym in raw.columns.get_level_values(0) else raw.xs(sym, axis=1, level=1)["Close"].dropna()
+                            if not series.empty:
+                                latest_prices[sym] = round(float(series.iloc[-1]), 2)
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+
+        for r in rows:
+            cur = latest_prices.get(r["ticker"], r["entry_price"])
+            r["current_price"] = cur
+            if r["mode"] != "options":
+                diff = (cur - r["entry_price"]) if r["direction"] == "bullish" else (r["entry_price"] - cur)
+                r["unrealized_pnl"] = round(diff * r["quantity"], 2)
+                r["unrealized_pct"] = round((diff / r["entry_price"]) * 100.0 * r["leverage"], 2) if r["entry_price"] else 0.0
+            else:
+                r["unrealized_pnl"] = None
+                r["unrealized_pct"] = None
+    return {"positions": rows}
+
+
+@app.post("/api/positions")
+def api_create_position(req: PositionRequest) -> dict[str, Any]:
+    return {"position": create_position(req.model_dump())}
+
+
+@app.delete("/api/positions/{pos_id}")
+def api_delete_position(pos_id: int) -> dict[str, Any]:
+    deleted = delete_position(pos_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Posición no encontrada.")
+    return {"deleted": True}
+
+
+@app.post("/api/obsidian/export")
+def api_export_obsidian(req: ExportObsidianRequest) -> dict[str, Any]:
+    path = export_setup_to_obsidian(req.model_dump())
+    return {"exported_path": path}
+
+
+if (FRONTEND_DIR / "vendor").exists():
+    app.mount("/vendor", StaticFiles(directory=str(FRONTEND_DIR / "vendor")), name="vendor")
+
+
+@app.get("/styles.css")
+def serve_styles() -> FileResponse:
+    return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css")
+
+
+@app.get("/app.js")
+def serve_app_js() -> FileResponse:
+    return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(FRONTEND_DIR / "index.html", media_type="text/html")

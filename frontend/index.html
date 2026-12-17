@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradeRadar — Screener de Divergencias &amp; Planificador de Riesgo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/vendor/lightweight-charts.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">TradeRadar</span>
+          <span class="brand-sub">US Equities</span>
+        </div>
+
+        <div class="segmented" id="tf-filter" role="group" aria-label="Temporalidad">
+          <button type="button" class="seg-btn active" data-tf="ALL">Ambos</button>
+          <button type="button" class="seg-btn" data-tf="1D">1D</button>
+          <button type="button" class="seg-btn" data-tf="4H">4H</button>
+        </div>
+
+        <div class="segmented" id="dir-filter" role="group" aria-label="Dirección">
+          <button type="button" class="seg-btn active" data-dir="ALL">Todas</button>
+          <button type="button" class="seg-btn bull" data-dir="bullish">Alcistas</button>
+          <button type="button" class="seg-btn bear" data-dir="bearish">Bajistas</button>
+        </div>
+
+        <button type="button" id="confluence-btn" class="toggle-chip" title="Mostrar solo alertas donde coinciden RSI y MACD">
+          RSI + MACD
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <form id="ticker-search-form" class="search-box">
+          <input
+            type="text"
+            id="ticker-search-input"
+            placeholder="Inspeccionar ticker (ej. AAPL)..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn-ghost">Ir</button>
+        </form>
+
+        <button type="button" id="btn-scan-fast" class="btn-secondary" title="Escanear top ~120 acciones líquidas (Nasdaq 100 + ETFs)">
+          Rápido (120)
+        </button>
+        <button type="button" id="btn-scan-full" class="btn-primary">
+          Escanear S&amp;P 500 + NDX
+        </button>
+      </div>
+      <div class="scan-progress-track" id="scan-progress-track">
+        <div class="scan-progress-fill" id="scan-progress-fill"></div>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Financial Workstation -->
+    <main class="workstation">
+      <!-- LEFT: Screener Alerts Radar -->
+      <aside class="pane pane-radar">
+        <div class="pane-header">
+          <div>
+            <div class="pane-title">Radar de Alertas</div>
+            <div class="pane-meta" id="radar-meta">Cargando escaneo...</div>
+          </div>
+          <span class="badge-count mono" id="alerts-count">0</span>
+        </div>
+
+        <div class="radar-subbar">
+          <input type="text" id="radar-filter-text" placeholder="Filtrar lista..." autocomplete="off" />
+          <select id="min-score-select" title="Puntaje mínimo">
+            <option value="0">Score: Todos</option>
+            <option value="55">Score &ge; 55</option>
+            <option value="70">Score &ge; 70</option>
+          </select>
+        </div>
+
+        <div class="alerts-list" id="alerts-list">
+          <div class="empty-state">Cargando alertas detectadas...</div>
+        </div>
+      </aside>
+
+      <!-- CENTER: TradingView Charts Stack -->
+      <section class="pane pane-chart">
+        <div class="chart-header">
+          <div class="chart-title-group">
+            <div class="ticker-hero">
+              <span id="active-ticker" class="hero-symbol">—</span>
+              <span id="active-price" class="hero-price mono">—</span>
+              <span id="active-change" class="hero-change mono">—</span>
+            </div>
+            <div class="chart-badges" id="chart-badges"></div>
+          </div>
+
+          <div class="chart-controls">
+            <div class="segmented" id="chart-tf-switch" role="group" aria-label="Temporalidad del gráfico">
+              <button type="button" class="seg-btn active" data-chart-tf="1D">1D</button>
+              <button type="button" class="seg-btn" data-chart-tf="4H">4H</button>
+            </div>
+            <button type="button" id="toggle-sma" class="toggle-chip active">SMA 50/200</button>
+            <button type="button" id="toggle-levels" class="toggle-chip active">Niveles</button>
+            <button type="button" id="btn-add-watchlist" class="btn-ghost" title="Agregar este ticker al radar personalizado">+ Radar</button>
+          </div>
+        </div>
+
+        <div class="divergence-strip" id="divergence-strip">
+          Selecciona una alerta del radar o busca cualquier acción de EE.UU.
+        </div>
+
+        <div class="charts-stack" id="charts-stack">
+          <div class="chart-box chart-box-main">
+            <div class="chart-pane-label">Precio · Velas + Medias + Divergencia</div>
+            <div id="chart-main" class="chart-canvas"></div>
+          </div>
+          <div class="chart-box chart-box-sub">
+            <div class="chart-pane-label">RSI (14) <span id="rsi-readout" class="mono"></span></div>
+            <div id="chart-rsi" class="chart-canvas"></div>
+          </div>
+          <div class="chart-box chart-box-sub">
+            <div class="chart-pane-label">MACD (12, 26, 9) <span id="macd-readout" class="mono"></span></div>
+            <div id="chart-macd" class="chart-canvas"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT: Planner, Events & Positions -->
+      <aside class="pane pane-inspector">
+        <nav class="inspector-tabs" role="tablist">
+          <button type="button" class="itab active" data-itab="planner">Planificador</button>
+          <button type="button" class="itab" data-itab="events">Eventos <span id="events-badge" class="pill-dot hidden"></span></button>
+          <button type="button" class="itab" data-itab="positions">Posiciones <span id="positions-count" class="mono muted">(0)</span></button>
+        </nav>
+
+        <!-- TAB 1: PLANNER -->
+        <div class="itab-panel active" id="itab-planner">
+          <div class="planner-form">
+            <div class="dir-switch-row">
+              <span class="field-label">Dirección del Setup</span>
+              <div class="segmented" id="plan-dir-switch">
+                <button type="button" class="seg-btn bull active" data-pdir="bullish">Compra (Alcista)</button>
+                <button type="button" class="seg-btn bear" data-pdir="bearish">Venta (Bajista)</button>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Capital Total ($)</span>
+                <input type="number" id="in-capital" value="5000" min="100" step="100" class="mono" />
+              </label>
+              <label class="field">
+                <span>Riesgo Máx (%)</span>
+                <input type="number" id="in-risk-pct" value="1.0" min="0.2" max="15" step="0.25" class="mono" />
+              </label>
+            </div>
+
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Entrada ($)</span>
+                <input type="number" id="in-entry" step="0.01" class="mono input-entry" />
+              </label>
+              <label class="field">
+                <span>Stop Loss ($)</span>
+                <input type="number" id="in-stop" step="0.01" class="mono input-stop" />
+              </label>
+            </div>
+
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Take Profit 1 ($)</span>
+                <input type="number" id="in-tp1" step="0.01" class="mono input-tp" />
+              </label>
+              <label class="field">
+                <span>Take Profit 2 ($)</span>
+                <input type="number" id="in-tp2" step="0.01" class="mono input-tp" />
+              </label>
+            </div>
+
+            <div class="risk-summary-bar mono" id="risk-summary-bar">
+              Riesgo: $— · R:R —
+            </div>
+
+            <div id="plan-warnings" class="warnings-box hidden"></div>
+          </div>
+
+          <!-- Comparison Cards -->
+          <div class="comparison-stack">
+            <!-- Mode 1: Spot 1x -->
+            <div class="mode-card selectable selected" data-mode="spot">
+              <div class="mode-card-head">
+                <span class="mode-title">1. Acciones al Contado (1x)</span>
+                <span class="mode-tag">Sin deuda</span>
+              </div>
+              <div class="mode-metrics mono" id="spot-metrics">
+                <div><span>Acciones</span><strong>—</strong></div>
+                <div><span>Capital Req.</span><strong>—</strong></div>
+                <div><span>Riesgo Máx</span><strong class="txt-bear">—</strong></div>
+                <div><span>TP1 / TP2</span><strong class="txt-bull">—</strong></div>
+              </div>
+            </div>
+
+            <!-- Mode 2: Margin 2x-4x -->
+            <div class="mode-card selectable" data-mode="margin">
+              <div class="mode-card-head">
+                <span class="mode-title">2. Apalancamiento (Margen)</span>
+                <div class="segmented segmented-xs" id="leverage-switch">
+                  <button type="button" class="seg-btn active" data-lev="2">2x</button>
+                  <button type="button" class="seg-btn" data-lev="3">3x</button>
+                  <button type="button" class="seg-btn" data-lev="4">4x</button>
+                </div>
+              </div>
+              <div class="mode-metrics mono" id="margin-metrics">
+                <div><span>Acciones</span><strong>—</strong></div>
+                <div><span>Margin Call est.</span><strong class="txt-warn">—</strong></div>
+                <div><span>Propio / Prestado</span><strong>—</strong></div>
+                <div><span>Interés/día est.</span><strong>—</strong></div>
+              </div>
+              <div class="mode-note" id="margin-note"></div>
+            </div>
+
+            <!-- Mode 3: Real Options -->
+            <div class="mode-card" id="options-card">
+              <div class="mode-card-head">
+                <span class="mode-title" id="options-title">3. Opciones Reales (Call / Put)</span>
+                <span class="mode-tag mono" id="options-expiry">Cargando...</span>
+              </div>
+              <div id="options-body" class="options-body">
+                <div class="muted-small">Consultando cadena de opciones real...</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="planner-actions">
+            <button type="button" id="btn-save-position" class="btn-primary flex-1">
+              Guardar Posición
+            </button>
+            <button type="button" id="btn-export-obsidian" class="btn-secondary">
+              Exportar a Obsidian
+            </button>
+          </div>
+          <div id="action-toast" class="toast hidden"></div>
+        </div>
+
+        <!-- TAB 2: EVENTS & NEWS -->
+        <div class="itab-panel" id="itab-events">
+          <div class="earnings-card" id="earnings-card">
+            <div class="muted-small">Cargando calendario de earnings...</div>
+          </div>
+          <div class="news-section-title">Noticias y Catalizadores Recientes</div>
+          <div class="news-list" id="news-list">
+            <div class="muted-small">Cargando titulares reales...</div>
+          </div>
+        </div>
+
+        <!-- TAB 3: POSITIONS -->
+        <div class="itab-panel" id="itab-positions">
+          <div class="positions-list" id="positions-list">
+            <div class="empty-state">Aún no has guardado posiciones monitoreadas.</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

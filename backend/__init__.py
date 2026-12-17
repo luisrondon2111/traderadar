@@ -1,0 +1,1 @@
+"""TradeRadar backend package."""
