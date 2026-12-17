@@ -36,6 +36,10 @@
         <button type="button" id="confluence-btn" class="toggle-chip" title="Mostrar solo alertas donde coinciden RSI y MACD">
           RSI + MACD
         </button>
+
+        <span id="market-regime-pill" class="pill pill-tf" title="Régimen general del mercado calculado con SPY y QQQ frente a su SMA50">
+          Mercado: —
+        </span>
       </div>
 
       <div class="topbar-right">
@@ -75,7 +79,13 @@
         </div>
 
         <div class="radar-subbar">
-          <input type="text" id="radar-filter-text" placeholder="Filtrar lista..." autocomplete="off" />
+          <input type="text" id="radar-filter-text" placeholder="Filtrar..." autocomplete="off" />
+          <select id="context-filter-select" title="Filtrar por contexto de tendencia (SMA50 / SMA200)">
+            <option value="ALL">Contexto: Todos</option>
+            <option value="Tendencia">Tendencia</option>
+            <option value="Rango">Rango</option>
+            <option value="Contra-tendencia">Contra-tendencia</option>
+          </select>
           <select id="min-score-select" title="Puntaje mínimo">
             <option value="0">Score: Todos</option>
             <option value="55">Score &ge; 55</option>

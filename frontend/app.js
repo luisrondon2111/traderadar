@@ -4,6 +4,7 @@
     tfFilter: "ALL",
     dirFilter: "ALL",
     confluenceOnly: false,
+    contextFilter: "ALL",
     minScore: 0,
     searchFilter: "",
     alerts: [],
@@ -180,11 +181,39 @@
     });
   }
 
+  function contextBadgeHtml(ctx) {
+    const c = ctx || "Rango";
+    let cls = "pill-ctx-range";
+    let tip = "Precio entre SMA50 y SMA200 (zona mixta / rango).";
+    if (c === "Tendencia") {
+      cls = "pill-ctx-trend";
+      tip = "Setup a favor de la tendencia principal (SMA50 y SMA200 alineadas).";
+    } else if (c === "Contra-tendencia") {
+      cls = "pill-ctx-counter";
+      tip = "Setup en contra de SMA50 y SMA200 (rebote técnico; conviene TP1 más cercano).";
+    }
+    return `<span class="pill ${cls}" title="${tip}">${c}</span>`;
+  }
+
+  function renderMarketRegime(regime) {
+    const el = $("market-regime-pill");
+    if (!el || !regime || !regime.label) return;
+    const spyArrow = regime.spy_above_sma50 ? "↑" : "↓";
+    const qqqArrow = regime.qqq_above_sma50 ? "↑" : "↓";
+    el.textContent = `Mercado: ${regime.label} (SPY ${spyArrow} · QQQ ${qqqArrow})`;
+    el.className = "pill " + (
+      regime.label === "ALCISTA" ? "pill-bull" :
+      regime.label === "BAJISTA" ? "pill-bear" : "pill-warn"
+    );
+    el.title = `SPY ($${regime.spy_price || "-"}) y QQQ ($${regime.qqq_price || "-"}) comparados contra su SMA50 diaria.`;
+  }
+
   async function loadAlerts() {
     const params = new URLSearchParams({
       timeframe: state.tfFilter,
       direction: state.dirFilter,
       confluence_only: state.confluenceOnly ? "true" : "false",
+      context: state.contextFilter,
       min_score: String(state.minScore),
       search: state.searchFilter,
     });
@@ -192,6 +221,7 @@
     const data = await res.json();
     state.alerts = data.alerts || [];
     state.lastMeta = data.meta || {};
+    renderMarketRegime(data.market_regime);
     renderAlertsList(state.lastMeta);
 
     if (data.scan_status && data.scan_status.running) {
@@ -245,9 +275,10 @@
               <span class="${a.change_pct >= 0 ? "txt-bull" : "txt-bear"}">${fmtPct(a.change_pct)}</span>
             </div>
             <div class="ac-bot">
-              <div>
+              <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
                 <span class="pill pill-ind">${a.indicators}</span>
-                <span class="mono" style="margin-left:4px;">RSI ${Number(a.rsi).toFixed(1)} · ${Number(a.rvol).toFixed(1)}x</span>
+                ${contextBadgeHtml(a.context)}
+                <span class="mono">RSI ${Number(a.rsi).toFixed(1)} · ${Number(a.rvol).toFixed(1)}x</span>
               </div>
               ${earnWarn}
             </div>
@@ -328,7 +359,15 @@
     $("rsi-readout").textContent = `· ${data.rsi.toFixed(1)}`;
     $("macd-readout").textContent = `· Hist ${data.macd_hist.toFixed(3)}`;
 
+    const div =
+      preferredAlert ||
+      (data.divergences && data.divergences.length > 0 ? data.divergences[0] : null) ||
+      data.primary_setup;
+
     const badges = [];
+    if (div && div.context) {
+      badges.push(contextBadgeHtml(div.context));
+    }
     if (data.sma200) {
       const above = data.price >= data.sma200;
       badges.push(`<span class="pill ${above ? "pill-bull" : "pill-bear"}">${above ? "Sobre SMA200" : "Bajo SMA200"}</span>`);
@@ -346,12 +385,6 @@
     macdLineSeries.setData(data.macd_series || []);
     macdSignalSeries.setData(data.macd_signal_series || []);
     macdHistSeries.setData(data.macd_hist_series || []);
-
-    // Choose divergence to display
-    const div =
-      preferredAlert ||
-      (data.divergences && data.divergences.length > 0 ? data.divergences[0] : null) ||
-      data.primary_setup;
 
     if (div && div.div_price_p1_time && div.div_price_p2_time) {
       const isBull = div.direction === "bullish";
@@ -784,6 +817,11 @@
 
     $("radar-filter-text").addEventListener("input", (e) => {
       state.searchFilter = e.target.value;
+      loadAlerts();
+    });
+
+    $("context-filter-select").addEventListener("change", (e) => {
+      state.contextFilter = e.target.value;
       loadAlerts();
     });
 

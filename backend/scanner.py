@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -35,6 +36,67 @@ _SCAN_STATE: dict[str, Any] = {
 # Lightweight in-memory price cache for single ticker lookups (TTL 180s)
 _CHART_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 180.0
+_REGIME_CACHE: tuple[float, dict[str, Any]] | None = None
+_REGIME_TTL_SEC = 900.0
+
+
+def _compute_context(price: float, sma50_val: Any, sma200_val: Any, direction: str) -> str:
+    """Classify setup context strictly from price vs SMA50 and SMA200."""
+    sma50 = float(sma50_val) if pd.notna(sma50_val) else None
+    sma200 = float(sma200_val) if pd.notna(sma200_val) else None
+    if direction == "bullish":
+        if sma200 is not None and price >= sma200 and (sma50 is None or price >= sma50 * 0.98):
+            return "Tendencia"
+        if sma50 is not None and price < sma50 and (sma200 is None or price < sma200):
+            return "Contra-tendencia"
+        return "Rango"
+    if sma200 is not None and price <= sma200 and (sma50 is None or price <= sma50 * 1.02):
+        return "Tendencia"
+    if sma50 is not None and price > sma50 and (sma200 is None or price > sma200):
+        return "Contra-tendencia"
+    return "Rango"
+
+
+def get_market_regime() -> dict[str, Any]:
+    """Evaluate overall US market regime using SPY and QQQ daily close vs SMA50."""
+    global _REGIME_CACHE
+    now = time.time()
+    if _REGIME_CACHE and (now - _REGIME_CACHE[0]) < _REGIME_TTL_SEC:
+        return _REGIME_CACHE[1]
+
+    spy_ok, qqq_ok = True, True
+    spy_px, qqq_px = 0.0, 0.0
+    try:
+        raw = yf.download(["SPY", "QQQ"], period="4mo", interval="1d", group_by="ticker", progress=False, auto_adjust=True)
+        for sym in ("SPY", "QQQ"):
+            df = _extract_ticker_df(raw, sym, single=False)
+            if not df.empty and len(df) >= 20:
+                close = df["Close"].astype(float)
+                px = float(close.iloc[-1])
+                sma50 = float(close.rolling(50, min_periods=20).mean().iloc[-1])
+                if sym == "SPY":
+                    spy_px, spy_ok = round(px, 2), px >= sma50
+                else:
+                    qqq_px, qqq_ok = round(px, 2), px >= sma50
+    except Exception as exc:
+        logger.debug("Market regime check error: %s", exc)
+
+    if spy_ok and qqq_ok:
+        label = "ALCISTA"
+    elif not spy_ok and not qqq_ok:
+        label = "BAJISTA"
+    else:
+        label = "MIXTO"
+
+    res = {
+        "label": label,
+        "spy_above_sma50": spy_ok,
+        "qqq_above_sma50": qqq_ok,
+        "spy_price": spy_px,
+        "qqq_price": qqq_px,
+    }
+    _REGIME_CACHE = (now, res)
+    return res
 
 
 def get_scan_status() -> dict[str, Any]:
@@ -145,6 +207,8 @@ def _score_and_levels(
     p2: int,
     has_rsi: bool,
     has_macd: bool,
+    rsi_p1_val: float | None = None,
+    rsi_p2_val: float | None = None,
 ) -> dict[str, Any]:
     """Build complete alert & divergence payload for a detected setup."""
     n = len(df)
@@ -157,28 +221,42 @@ def _score_and_levels(
     last_macd_hist = float(df["macd_hist"].iloc[-1])
     sma50_val = df["sma50"].iloc[-1]
     sma200_val = df["sma200"].iloc[-1]
-
-    if has_rsi and has_macd:
-        indicators = "RSI+MACD"
-        score = 70
-    elif has_rsi:
-        indicators = "RSI"
-        score = 48
-    else:
-        indicators = "MACD"
-        score = 45
+    context = _compute_context(last_close, sma50_val, sma200_val, direction)
+    r1 = float(rsi_p1_val) if rsi_p1_val is not None else float(df["rsi"].iloc[p1])
+    r2 = float(rsi_p2_val) if rsi_p2_val is not None else float(df["rsi"].iloc[p2])
 
     if direction == "bullish":
-        if float(df["rsi"].iloc[p1]) < 32.0 or float(df["rsi"].iloc[p2]) < 36.0:
+        # v1.1: RSI is mandatory for bullish; MACD serves as bonus confirmation
+        if has_rsi and has_macd:
+            indicators = "RSI+MACD"
+            score = 74
+        else:
+            indicators = "RSI"
+            score = 52
+        if r1 < 32.0 or r2 < 36.0:
             score += 12
         pivot_price_1 = float(df["Low"].iloc[p1])
         pivot_price_2 = float(df["Low"].iloc[p2])
         stop = min(pivot_price_2, last_close - 1.0 * atr) - 0.35 * atr
         stop = max(0.01, stop)
         risk = max(last_close - stop, 0.01)
-        tp1 = last_close + 2.0 * risk
-        tp2 = last_close + 3.0 * risk
+        if context == "Contra-tendencia":
+            tp1 = last_close + 1.5 * risk
+            tp2 = last_close + 2.5 * risk
+        else:
+            tp1 = last_close + 2.0 * risk
+            tp2 = last_close + 3.0 * risk
     else:
+        # v1.0 bearish baseline preserved verbatim
+        if has_rsi and has_macd:
+            indicators = "RSI+MACD"
+            score = 70
+        elif has_rsi:
+            indicators = "RSI"
+            score = 48
+        else:
+            indicators = "MACD"
+            score = 45
         if float(df["rsi"].iloc[p1]) > 68.0 or float(df["rsi"].iloc[p2]) > 64.0:
             score += 12
         pivot_price_1 = float(df["High"].iloc[p1])
@@ -203,7 +281,7 @@ def _score_and_levels(
     summary = (
         f"Divergencia {dir_es} en {indicators} ({timeframe}) entre "
         f"${pivot_price_1:.2f} y ${pivot_price_2:.2f}; "
-        f"RSI {float(df['rsi'].iloc[p1]):.1f}→{float(df['rsi'].iloc[p2]):.1f}."
+        f"RSI {r1:.1f}→{r2:.1f}."
     )
 
     return {
@@ -219,6 +297,7 @@ def _score_and_levels(
         "atr": round(atr, 2),
         "sma50": round(float(sma50_val), 2) if pd.notna(sma50_val) else None,
         "sma200": round(float(sma200_val), 2) if pd.notna(sma200_val) else None,
+        "context": context,
         "entry": round(last_close, 2),
         "stop": round(stop, 2),
         "tp1": round(tp1, 2),
@@ -227,8 +306,8 @@ def _score_and_levels(
         "div_price_p1_val": round(pivot_price_1, 2),
         "div_price_p2_time": str(t2),
         "div_price_p2_val": round(pivot_price_2, 2),
-        "div_rsi_p1_val": round(float(df["rsi"].iloc[p1]), 2),
-        "div_rsi_p2_val": round(float(df["rsi"].iloc[p2]), 2),
+        "div_rsi_p1_val": round(r1, 2),
+        "div_rsi_p2_val": round(r2, 2),
         "div_macd_p1_val": round(float(df["macd_hist"].iloc[p1]), 4),
         "div_macd_p2_val": round(float(df["macd_hist"].iloc[p2]), 4),
         "earnings_date": None,
@@ -255,14 +334,14 @@ def detect_divergences(df: pd.DataFrame, timeframe: str) -> list[dict[str, Any]]
 
     results: list[dict[str, Any]] = []
 
-    # --- Bullish divergence (Lower Low in price, Higher Low in RSI / MACD) ---
+    # --- Bullish divergence v1.1 (RSI mandatory, +-1 bar RSI alignment, MACD bonus) ---
     low_pivots = _find_swing_pivots(lows, "low", order=5)
     best_bull: dict[str, Any] | None = None
     for idx2 in reversed(low_pivots):
-        if idx2 < n - 9:
+        if idx2 < n - 10:
             break
-        # Skip if price already moved too far away from the setup pivot
-        if (last_close - lows[idx2]) > 2.6 * last_atr:
+        # Invalidate if price broke below p2 low or already ran >3 ATR away
+        if last_close < lows[idx2] * 0.99 or (last_close - lows[idx2]) > 3.0 * last_atr:
             continue
         for idx1 in reversed(low_pivots):
             if idx1 >= idx2:
@@ -278,16 +357,22 @@ def detect_divergences(df: pd.DataFrame, timeframe: str) -> list[dict[str, Any]]
             if idx2 - idx1 > 1 and np.min(closes[idx1 + 1 : idx2]) < min_anchor:
                 continue
 
-            has_rsi = (rsis[idx2] >= rsis[idx1] + 3.0) and (rsis[idx1] <= 38.0) and (rsis[idx2] <= 52.0)
+            rsi1 = float(np.min(rsis[max(0, idx1 - 1) : min(n, idx1 + 2)]))
+            rsi2 = float(rsis[idx2])
+            has_rsi = (rsi1 <= 36.0) and (rsi2 >= rsi1 + 2.5) and (rsi2 <= 54.0)
+            if not has_rsi:
+                continue
+
             has_macd = (
                 (macds[idx1] < 0.0)
                 and (macd_lines[idx1] < 0.0)
                 and (macds[idx2] > macds[idx1] * 0.85)
             )
-            if has_rsi or has_macd:
-                candidate = _score_and_levels(df, timeframe, "bullish", idx1, idx2, has_rsi, has_macd)
-                if best_bull is None or candidate["score"] > best_bull["score"]:
-                    best_bull = candidate
+            candidate = _score_and_levels(
+                df, timeframe, "bullish", idx1, idx2, has_rsi, has_macd, rsi_p1_val=rsi1, rsi_p2_val=rsi2
+            )
+            if best_bull is None or candidate["score"] > best_bull["score"]:
+                best_bull = candidate
     if best_bull:
         results.append(best_bull)
 
@@ -461,12 +546,14 @@ def run_scan_sync(mode: str = "full", timeframes: list[str] | None = None) -> di
 
         all_alerts.sort(key=lambda x: (x["score"], x["rvol"]), reverse=True)
         duration = round(time.time() - t_start, 2)
+        regime = get_market_regime()
         meta = {
             "last_scan_at": datetime.now(timezone.utc).isoformat(),
             "mode": mode,
             "universe_size": len(universe),
             "alerts_count": len(all_alerts),
             "duration_sec": duration,
+            "market_regime": json.dumps(regime),
         }
         replace_alerts(all_alerts, meta)
 
@@ -582,6 +669,7 @@ def get_ticker_chart_data(symbol: str, timeframe: str = "1D") -> dict[str, Any]:
             "timeframe": tf,
             "direction": "bullish",
             "indicators": "Sin divergencia",
+            "context": _compute_context(last_close, sma50_last, sma200_last, "bullish"),
             "score": 0,
             "entry": round(last_close, 2),
             "stop": stop,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from backend.events import get_ticker_events
 from backend.planner import calculate_trade_plan
-from backend.scanner import get_scan_status, get_ticker_chart_data, start_scan_background
+from backend.scanner import get_market_regime, get_scan_status, get_ticker_chart_data, start_scan_background
 from backend.storage import (
     add_custom_ticker,
     create_position,
@@ -105,6 +106,7 @@ def api_alerts(
     confluence_only: bool = Query(default=False),
     min_score: int = Query(default=0),
     search: str = Query(default=""),
+    context: str = Query(default="ALL"),
 ) -> dict[str, Any]:
     alerts, meta = query_alerts(
         timeframe=timeframe,
@@ -112,8 +114,14 @@ def api_alerts(
         confluence_only=confluence_only,
         min_score=min_score,
         search=search,
+        context_filter=context,
     )
-    return {"alerts": alerts, "meta": meta, "scan_status": get_scan_status()}
+    regime_raw = meta.get("market_regime") or ""
+    try:
+        market_regime = json.loads(regime_raw) if regime_raw else get_market_regime()
+    except Exception:
+        market_regime = get_market_regime()
+    return {"alerts": alerts, "meta": meta, "market_regime": market_regime, "scan_status": get_scan_status()}
 
 
 @app.post("/api/scan")

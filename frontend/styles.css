@@ -385,6 +385,9 @@ button { font-family: inherit; }
 .pill-tf { background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border-hair); }
 .pill-ind { background: var(--entry-bg); color: var(--entry); }
 .pill-warn { background: var(--warn-bg); color: var(--warn); }
+.pill-ctx-trend { background: rgba(16, 185, 129, 0.12); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.25); }
+.pill-ctx-range { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.22); }
+.pill-ctx-counter { background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.28); }
 
 .ac-score {
   font-size: 11px;

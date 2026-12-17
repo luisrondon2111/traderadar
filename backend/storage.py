@@ -49,6 +49,7 @@ def init_db() -> None:
                 div_macd_p2_val REAL,
                 earnings_date TEXT,
                 earnings_days INTEGER,
+                context TEXT DEFAULT 'Rango',
                 summary TEXT NOT NULL,
                 scanned_at TEXT NOT NULL,
                 UNIQUE(ticker, timeframe, direction)
@@ -79,7 +80,8 @@ def init_db() -> None:
                 mode TEXT,
                 universe_size INTEGER DEFAULT 0,
                 alerts_count INTEGER DEFAULT 0,
-                duration_sec REAL DEFAULT 0
+                duration_sec REAL DEFAULT 0,
+                market_regime TEXT DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS custom_tickers (
@@ -88,6 +90,12 @@ def init_db() -> None:
             );
             """
         )
+        alert_cols = {r["name"] for r in conn.execute("PRAGMA table_info(alerts)").fetchall()}
+        if "context" not in alert_cols:
+            conn.execute("ALTER TABLE alerts ADD COLUMN context TEXT DEFAULT 'Rango'")
+        meta_cols = {r["name"] for r in conn.execute("PRAGMA table_info(scan_meta)").fetchall()}
+        if "market_regime" not in meta_cols:
+            conn.execute("ALTER TABLE scan_meta ADD COLUMN market_regime TEXT DEFAULT ''")
 
 
 @contextmanager
@@ -107,6 +115,7 @@ def replace_alerts(alerts: list[dict[str, Any]], meta: dict[str, Any]) -> None:
     with get_conn() as conn:
         conn.execute("DELETE FROM alerts")
         for a in alerts:
+            row = {"context": "Rango", **a}
             conn.execute(
                 """
                 INSERT OR REPLACE INTO alerts (
@@ -114,23 +123,24 @@ def replace_alerts(alerts: list[dict[str, Any]], meta: dict[str, Any]) -> None:
                     rsi, macd_hist, rvol, atr, sma50, sma200, entry, stop, tp1, tp2,
                     div_price_p1_time, div_price_p1_val, div_price_p2_time, div_price_p2_val,
                     div_rsi_p1_val, div_rsi_p2_val, div_macd_p1_val, div_macd_p2_val,
-                    earnings_date, earnings_days, summary, scanned_at
+                    earnings_date, earnings_days, context, summary, scanned_at
                 ) VALUES (
                     :ticker, :timeframe, :direction, :indicators, :score, :price, :change_pct,
                     :rsi, :macd_hist, :rvol, :atr, :sma50, :sma200, :entry, :stop, :tp1, :tp2,
                     :div_price_p1_time, :div_price_p1_val, :div_price_p2_time, :div_price_p2_val,
                     :div_rsi_p1_val, :div_rsi_p2_val, :div_macd_p1_val, :div_macd_p2_val,
-                    :earnings_date, :earnings_days, :summary, :scanned_at
+                    :earnings_date, :earnings_days, :context, :summary, :scanned_at
                 )
                 """,
-                a,
+                row,
             )
+        meta_row = {"market_regime": "", **meta}
         conn.execute(
             """
-            INSERT OR REPLACE INTO scan_meta (id, last_scan_at, mode, universe_size, alerts_count, duration_sec)
-            VALUES (1, :last_scan_at, :mode, :universe_size, :alerts_count, :duration_sec)
+            INSERT OR REPLACE INTO scan_meta (id, last_scan_at, mode, universe_size, alerts_count, duration_sec, market_regime)
+            VALUES (1, :last_scan_at, :mode, :universe_size, :alerts_count, :duration_sec, :market_regime)
             """,
-            meta,
+            meta_row,
         )
 
 
@@ -140,6 +150,7 @@ def query_alerts(
     confluence_only: bool = False,
     min_score: int = 0,
     search: str = "",
+    context_filter: str = "ALL",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Query stored alerts and scan metadata."""
     clauses: list[str] = ["score >= ?"]
@@ -153,6 +164,9 @@ def query_alerts(
         params.append(direction)
     if confluence_only:
         clauses.append("indicators = 'RSI+MACD'")
+    if context_filter in ("Tendencia", "Rango", "Contra-tendencia"):
+        clauses.append("context = ?")
+        params.append(context_filter)
     if search.strip():
         clauses.append("ticker LIKE ?")
         params.append(f"%{search.strip().upper()}%")
@@ -167,6 +181,7 @@ def query_alerts(
             "universe_size": 0,
             "alerts_count": 0,
             "duration_sec": 0,
+            "market_regime": "",
         }
     return rows, meta
 
