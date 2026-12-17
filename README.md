@@ -1,5 +1,7 @@
 # TradeRadar — US Equities Divergence Screener & Risk Planner
 
+> **Live Demo:** [https://traderadar-8tds.onrender.com](https://traderadar-8tds.onrender.com) *(Free tier: first load may take ~45s to wake up if idle)*
+
 ![TradeRadar UI](docs/screenshot.png)
 
 **TradeRadar** is a zero-API-cost financial workstation built with **FastAPI**, **Python**, **SQLite**, and **TradingView Lightweight Charts v4** that scans the **S&P 500 + Nasdaq 100** (~500 liquid US stocks and core ETFs) across **Daily (`1D`)** and **4-Hour (`4H`)** timeframes to detect **RSI(14) + MACD** divergences, surface upcoming earnings & news catalysts, and compare risk across Spot (`1x`), Margin (`2x–4x`), and real Options chains (`Call`/`Put`).
