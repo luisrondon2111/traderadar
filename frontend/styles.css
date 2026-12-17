@@ -176,7 +176,7 @@ html, body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 12px;
-  width: 195px;
+  width: 155px;
 }
 
 .search-box input::placeholder { color: var(--text-muted); }
@@ -304,6 +304,7 @@ button { font-family: inherit; }
 
 .radar-subbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-hair);
@@ -319,7 +320,8 @@ button { font-family: inherit; }
   outline: none;
 }
 
-.radar-subbar input { flex: 1; min-width: 0; }
+.radar-subbar input { flex: 1 1 100%; min-width: 0; }
+.radar-subbar select { flex: 1 1 calc(50% - 3px); min-width: 0; }
 
 .alerts-list {
   flex: 1;

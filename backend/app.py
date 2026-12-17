@@ -236,14 +236,14 @@ if (FRONTEND_DIR / "vendor").exists():
 
 @app.get("/styles.css")
 def serve_styles() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css")
+    return FileResponse(FRONTEND_DIR / "styles.css", media_type="text/css", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/app.js")
 def serve_app_js() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript")
+    return FileResponse(FRONTEND_DIR / "app.js", media_type="application/javascript", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/")
 def serve_index() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "index.html", media_type="text/html")
+    return FileResponse(FRONTEND_DIR / "index.html", media_type="text/html", headers={"Cache-Control": "no-store"})
